@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1b6b3a">
+<title>B-Mart</title>
+<style>
+  :root { --g:#1b6b3a; --bg:#f5f6f4; --card:#fff; --ink:#1d1d1d; --mut:#6b6b6b; --line:#e3e5e1; --red:#b3261e; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--ink); padding-bottom: 70px; }
+  header { position: sticky; top:0; z-index:5; background:var(--g); color:#fff; padding: calc(10px + env(safe-area-inset-top,0px)) 12px 10px; display:flex; gap:8px; align-items:center; }
+  header .brand { font-weight:700; font-size:20px; }
+  header input { flex:1; min-width:0; padding:9px 10px; border:0; border-radius:8px; font-size:16px; }
+  main { padding: 12px; max-width: 760px; margin: 0 auto; }
+  nav { position: fixed; bottom:0; left:0; right:0; background:#fff; border-top:1px solid var(--line); display:flex; padding-bottom: env(safe-area-inset-bottom,0px); }
+  nav a { flex:1; text-align:center; padding:12px 4px; text-decoration:none; color:var(--mut); font-size:13px; }
+  nav a.on { color:var(--g); font-weight:700; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:10px; }
+  .grid { display:grid; grid-template-columns: 1fr; gap:10px; }
+  .row { display:flex; gap:10px; align-items:center; justify-content:space-between; }
+  .name { font-weight:600; line-height:1.3; }
+  .meta { color:var(--mut); font-size:13px; }
+  .price { font-weight:700; font-size:17px; }
+  .mrp { text-decoration: line-through; color:var(--mut); font-size:13px; margin-left:4px; }
+  .out { color:var(--red); font-size:13px; font-weight:600; }
+  button, .btn { background:var(--g); color:#fff; border:0; border-radius:9px; padding:10px 14px; font-size:15px; font-weight:600; cursor:pointer; }
+  button.ghost { background:#fff; color:var(--g); border:1px solid var(--g); }
+  button:disabled { background:#aaa; }
+  .qty { display:flex; align-items:center; gap:6px; }
+  .qty button { padding:6px 12px; }
+  input, select, textarea { width:100%; padding:11px; border:1px solid #cfd3cc; border-radius:9px; font-size:16px; background:#fff; margin:4px 0 10px; }
+  label { font-size:14px; color:var(--mut); }
+  .msg { padding:10px; border-radius:9px; margin:8px 0; font-size:14px; }
+  .err { background:#fde8e6; color:var(--red); }
+  .ok { background:#e6f4ea; color:#1b6b3a; }
+  .warn { background:#fff6d6; color:#6b5200; }
+  h2 { margin: 8px 0 12px; font-size: 19px; }
+  .tag { display:inline-block; font-size:12px; padding:2px 8px; border-radius:99px; background:#eef3ee; color:var(--g); }
+  .big { width:100%; margin-top:6px; padding:14px; font-size:17px; }
+</style>
+</head>
+<body>
+<header>
+  <span class="brand">B-Mart</span>
+  <input id="q" type="search" placeholder="Search products" aria-label="Search products" enterkeyhint="search">
+</header>
+<main id="view"><p class="meta">Loading…</p></main>
+<nav>
+  <a href="#/shop" data-r="shop">Shop</a>
+  <a href="#/cart" data-r="cart">Cart (<span id="cc">0</span>)</a>
+  <a href="#/orders" data-r="orders">My orders</a>
+  <a href="#/account" data-r="account">Account</a>
+</nav>
+
+<script type="module">
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm';
+import { SB_URL, SB_KEY } from './assets/config.js';
+import { $, esc, money, likeSafe, friendly } from './assets/common.js';
+
+const sb = createClient(SB_URL, SB_KEY);
+const CART_KEY = 'bmart_cart_v1';
+let settings = null;
+let shop = { q: '', from: 0, rows: [] };
+
+const getCart = () => { try { return JSON.parse(localStorage.getItem(CART_KEY) || '{}'); } catch { return {}; } };
+const setCart = (c) => { localStorage.setItem(CART_KEY, JSON.stringify(c)); badge(); };
+const cartCount = () => Object.values(getCart()).reduce((a, b) => a + b, 0);
+function badge() { $('#cc').textContent = cartCount(); }
+function setActive() {
+  const r = (location.hash.replace(/^#\/?/, '').split('/')[0]) || 'shop';
+  document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.dataset.r === r));
+  return r;
+}
+function go(r) { location.hash = '#/' + r; }
+
+async function init() {
+  const { data } = await sb.from('store_settings').select('*').eq('id', 1).maybeSingle();
+  settings = data;
+  badge();
+  route();
+}
+
+async function route() {
+  const r = setActive();
+  const view = $('#view');
+  view.innerHTML = '<p class="meta">Loading…</p>';
+  if (r === 'cart') return viewCart();
+  if (r === 'checkout') return viewCheckout();
+  if (r === 'orders') return viewOrders();
+  if (r === 'account') return viewAccount();
+  return viewShop(true);
+}
+
+// ---------- SHOP ----------
+async function viewShop(reset) {
+  if (reset) { shop = { q: $('#q').value.trim(), from: 0, rows: [] }; }
+  const PAGE = 30;
+  let q = sb.from('products')
+    .select('id,product_code,name,unit,mrp,selling_price,in_stock')
+    .eq('is_listed', true).order('name')
+    .range(shop.from, shop.from + PAGE - 1);
+  if (shop.q) q = q.ilike('name', `%${likeSafe(shop.q)}%`);
+  const { data, error } = await q;
+  if (error) { $('#view').innerHTML = `<div class="msg err">${esc(friendly(error))}</div>`; return; }
+  if (reset) shop.rows = [];
+  shop.rows.push(...data);
+  const storeNote = settings && !settings.store_open ? '<div class="msg warn">The store is closed right now. You can browse, but orders are not accepted.</div>' : '';
+  $('#view').innerHTML = `
+    ${storeNote}
+    <h2>${shop.q ? 'Results for "' + esc(shop.q) + '"' : 'All products'}</h2>
+    ${shop.rows.length === 0 ? '<p class="meta">No products found.</p>' : ''}
+    <div class="grid" id="list">${shop.rows.map(card).join('')}</div>
+    ${data.length === PAGE ? '<p style="text-align:center"><button class="ghost" id="more">Load more</button></p>' : ''}`;
+  $('#more')?.addEventListener('click', () => { shop.from += PAGE; viewShop(false); });
+  document.querySelectorAll('[data-add]').forEach(b => b.addEventListener('click', () => { addToCart(b.dataset.add); }));
+  document.querySelectorAll('[data-dec]').forEach(b => b.addEventListener('click', () => changeQty(b.dataset.dec, -1)));
+  document.querySelectorAll('[data-inc]').forEach(b => b.addEventListener('click', () => changeQty(b.dataset.inc, +1)));
+}
+
+function card(p) {
+  const inCart = getCart()[p.id] || 0;
+  const hasMrp = p.mrp && Number(p.mrp) > Number(p.selling_price);
+  const action = !p.in_stock
+    ? '<span class="out">Out of stock</span>'
+    : inCart
+      ? `<div class="qty"><button data-dec="${p.id}">−</button><b>${inCart}</b><button data-inc="${p.id}">+</button></div>`
+      : `<button data-add="${p.id}">Add</button>`;
+  return `<div class="card">
+    <div class="name">${esc(p.name)}</div>
+    <div class="meta">${esc(p.unit || '')}${p.product_code ? ' · Code ' + esc(p.product_code) : ''}</div>
+    <div class="row" style="margin-top:8px">
+      <div><span class="price">${money(p.selling_price)}</span>${hasMrp ? `<span class="mrp">${money(p.mrp)}</span>` : ''}</div>
+      ${action}
+    </div></div>`;
+}
+
+function addToCart(id) { const c = getCart(); c[id] = (c[id] || 0) + 1; setCart(c); route(); }
+function changeQty(id, d) { const c = getCart(); c[id] = (c[id] || 0) + d; if (c[id] <= 0) delete c[id]; setCart(c); route(); }
+
+// ---------- CART ----------
+async function viewCart() {
+  const cart = getCart();
+  const ids = Object.keys(cart);
+  if (!ids.length) { $('#view').innerHTML = '<h2>Your cart</h2><p class="meta">Your cart is empty.</p><button id="gs">Start shopping</button>'; $('#gs').onclick = () => go('shop'); return; }
+  const { data, error } = await sb.from('products').select('id,name,unit,selling_price,in_stock').in('id', ids).eq('is_listed', true);
+  if (error) { $('#view').innerHTML = `<div class="msg err">${esc(friendly(error))}</div>`; return; }
+  const found = new Map(data.map(p => [p.id, p]));
+  let total = 0, changed = false;
+  for (const id of ids) if (!found.has(id)) { delete cart[id]; changed = true; }
+  if (changed) setCart(cart);
+  const lines = [...found.values()].map(p => {
+    const q = cart[p.id]; total += p.selling_price * q;
+    return `<div class="card"><div class="name">${esc(p.name)}</div>
+      <div class="meta">${esc(p.unit || '')} · ${money(p.selling_price)} each${p.in_stock ? '' : ' · <span class="out">out of stock</span>'}</div>
+      <div class="row" style="margin-top:8px"><div class="qty"><button data-dec="${p.id}">−</button><b>${q}</b><button data-inc="${p.id}">+</button></div>
+      <b>${money(p.selling_price * q)}</b></div></div>`;
+  }).join('');
+  $('#view').innerHTML = `<h2>Your cart</h2>${lines}
+    <div class="card row"><span>Items total (before delivery)</span><b>${money(total)}</b></div>
+    <p class="meta">Delivery charge and final total are calculated when you place the order.</p>
+    <button class="big" id="co">Checkout</button>`;
+  document.querySelectorAll('[data-dec]').forEach(b => b.addEventListener('click', () => changeQty(b.dataset.dec, -1)));
+  document.querySelectorAll('[data-inc]').forEach(b => b.addEventListener('click', () => changeQty(b.dataset.inc, +1)));
+  $('#co').onclick = () => go('checkout');
+}
+
+// ---------- CHECKOUT ----------
+async function viewCheckout() {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) { $('#view').innerHTML = `<div class="msg warn">Please log in or create an account to place your order.</div>`; return viewAccount(true); }
+  if (!cartCount()) return go('cart');
+  const { data: addrs } = await sb.from('addresses').select('*').order('created_at', { ascending: false });
+  const upiOk = !!(settings && settings.upi_id);
+  $('#view').innerHTML = `
+    <h2>Checkout</h2>
+    <div id="msg"></div>
+    <div class="card"><label>Delivery address</label>
+      <select id="addr">${(addrs || []).map(a => `<option value="${a.id}">${esc(a.recipient_name)}, ${esc(a.line1)}, ${esc(a.pincode)}</option>`).join('')}<option value="new">+ Add a new address</option></select>
+      <div id="newaddr" style="display:${(addrs || []).length ? 'none' : 'block'}">
+        <label>Name</label><input id="a_name" autocomplete="name">
+        <label>Mobile number</label><input id="a_phone" type="tel" inputmode="tel" autocomplete="tel">
+        <label>Address line</label><input id="a_line1" autocomplete="address-line1">
+        <label>Landmark (optional)</label><input id="a_lm">
+        <label>Area</label><input id="a_area">
+        <label>City</label><input id="a_city" autocomplete="address-level2">
+        <label>Pincode</label><input id="a_pin" inputmode="numeric" autocomplete="postal-code">
+        <button class="ghost" id="saveaddr">Save address</button>
+      </div></div>
+    <div class="card"><label>Payment</label>
+      <label style="color:var(--ink)"><input type="radio" name="pay" value="cod" checked style="width:auto"> Cash on Delivery</label>
+      <label style="color:var(--ink)"><input type="radio" name="pay" value="upi_manual" style="width:auto" ${upiOk ? '' : 'disabled'}> UPI (pay now, then enter reference)${upiOk ? '' : ' <i>(not available yet)</i>'}</label>
+      <label>Note for delivery (optional)</label><textarea id="note" rows="2"></textarea></div>
+    <button class="big" id="place">Place order</button>
+    <p class="meta">${settings && settings.delivery_fee > 0 ? 'Delivery fee: ' + money(settings.delivery_fee) + (settings.free_delivery_above ? ' (free above ' + money(settings.free_delivery_above) + ')' : '') : 'Delivery fee: as shown at order confirmation.'}</p>`;
+
+  $('#addr').onchange = (e) => { $('#newaddr').style.display = e.target.value === 'new' ? 'block' : 'none'; };
+  $('#saveaddr').onclick = async () => {
+    const row = { user_id: session.user.id, recipient_name: $('#a_name').value.trim(), phone: $('#a_phone').value.trim(),
+      line1: $('#a_line1').value.trim(), landmark: $('#a_lm').value.trim() || null, area: $('#a_area').value.trim() || null,
+      city: $('#a_city').value.trim() || null, pincode: $('#a_pin').value.trim() };
+    if (!row.recipient_name || !row.phone || !row.line1 || !/^\d{6}$/.test(row.pincode)) return show('Please fill name, mobile, address and a 6-digit pincode.', 'err');
+    const { data, error } = await sb.from('addresses').insert(row).select('id').single();
+    if (error) return show(friendly(error), 'err');
+    show('Address saved.', 'ok'); setTimeout(viewCheckout, 400); $('#addr') && (window._newAddr = data.id);
+  };
+  $('#place').onclick = placeOrder;
+  function show(t, k) { $('#msg').innerHTML = `<div class="msg ${k}">${esc(t)}</div>`; }
+  window._show = show;
+}
+
+async function placeOrder() {
+  const show = window._show;
+  const btn = $('#place'); btn.disabled = true;
+  try {
+    let addressId = $('#addr').value;
+    if (addressId === 'new') {
+      show('Please save your new address first (tap "Save address").', 'warn'); return;
+    }
+    const cart = getCart();
+    const items = Object.entries(cart).map(([product_id, quantity]) => ({ product_id, quantity }));
+    const pay = document.querySelector('input[name=pay]:checked').value;
+    const { data: orderId, error } = await sb.rpc('place_order', {
+      p_address_id: addressId, p_items: items, p_notes: $('#note').value.trim() || null, p_payment_method: pay });
+    if (error) { show(friendly(error), 'err'); return; }
+    setCart({});
+    const { data: o } = await sb.from('orders').select('order_no,total,payment_method').eq('id', orderId).single();
+    if (pay === 'upi_manual') return showUpi(orderId, o);
+    $('#view').innerHTML = `<div class="msg ok"><b>Order placed!</b><br>Order #${o.order_no}. Total ${money(o.total)} (cash on delivery).</div>
+      <button class="big" id="vo">View my orders</button>`;
+    $('#vo').onclick = () => go('orders');
+  } catch (e) { show(friendly(e), 'err'); }
+  finally { btn.disabled = false; }
+}
+
+async function showUpi(orderId, o) {
+  const link = `upi://pay?pa=${encodeURIComponent(settings.upi_id)}&pn=${encodeURIComponent(settings.upi_payee_name || 'B-Mart')}&am=${Number(o.total).toFixed(2)}&cu=INR&tn=${encodeURIComponent('Order ' + o.order_no)}`;
+  $('#view').innerHTML = `<div class="msg ok"><b>Order #${o.order_no} created.</b></div>
+    <div class="card"><p>Pay <b>${money(o.total)}</b> to UPI ID <b>${esc(settings.upi_id)}</b>.</p>
+    <a class="btn" href="${link}" style="display:block;text-align:center;text-decoration:none">Pay with UPI app</a>
+    <p class="meta">After paying, enter the UPI transaction reference (UTR / ref no.) so the shop can confirm your payment.</p>
+    <label>UPI reference number</label><input id="utr" inputmode="text" autocomplete="off">
+    <button class="big" id="sendutr">Send reference</button><div id="msg"></div></div>`;
+  $('#sendutr').onclick = async () => {
+    const { error } = await sb.rpc('submit_upi_reference', { p_order_id: orderId, p_reference: $('#utr').value.trim() });
+    $('#msg').innerHTML = error ? `<div class="msg err">${esc(friendly(error))}</div>` : '<div class="msg ok">Reference received. We will confirm your payment shortly.</div>';
+  };
+}
+
+// ---------- ORDERS ----------
+async function viewOrders() {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) { $('#view').innerHTML = '<h2>My orders</h2><p class="meta">Log in to see your orders.</p><button id="li">Log in</button>'; $('#li').onclick = () => go('account'); return; }
+  const { data, error } = await sb.from('orders')
+    .select('id,order_no,status,payment_method,payment_status,total,created_at,order_items(name,quantity,line_total)')
+    .order('created_at', { ascending: false }).limit(50);
+  if (error) { $('#view').innerHTML = `<div class="msg err">${esc(friendly(error))}</div>`; return; }
+  $('#view').innerHTML = `<h2>My orders</h2>${data.length ? '' : '<p class="meta">No orders yet.</p>'}` + data.map(o => `
+    <div class="card"><div class="row"><b>Order #${o.order_no}</b><span class="tag">${esc(o.status.replace(/_/g, ' '))}</span></div>
+    <div class="meta">${new Date(o.created_at).toLocaleString('en-IN')} · ${o.payment_method === 'cod' ? 'Cash on Delivery' : 'UPI'} · ${o.payment_status}</div>
+    <div style="margin-top:6px">${o.order_items.map(i => `<div class="meta">${esc(i.name)} × ${i.quantity} = ${money(i.line_total)}</div>`).join('')}</div>
+    <div class="row" style="margin-top:6px"><b>Total</b><b>${money(o.total)}</b></div></div>`).join('');
+}
+
+// ---------- ACCOUNT ----------
+async function viewAccount(fromCheckout) {
+  const { data: { session } } = await sb.auth.getSession();
+  if (session) {
+    $('#view').innerHTML = `<h2>My account</h2><div class="card"><div class="meta">Logged in as</div><b>${esc(session.user.email)}</b></div>
+      <button class="ghost" id="out">Log out</button>`;
+    $('#out').onclick = async () => { await sb.auth.signOut(); route(); };
+    return;
+  }
+  $('#view').innerHTML = `<h2>Log in or create account</h2><div id="msg"></div>
+    <div class="card"><label>Email</label><input id="em" type="email" autocomplete="email">
+    <label>Password (at least 6 characters)</label><input id="pw" type="password" autocomplete="current-password">
+    <button class="big" id="login">Log in</button>
+    <button class="ghost big" id="signup">Create account</button></div>`;
+  const show = (t, k) => { $('#msg').innerHTML = `<div class="msg ${k}">${esc(t)}</div>`; };
+  $('#login').onclick = async () => {
+    const { error } = await sb.auth.signInWithPassword({ email: $('#em').value.trim(), password: $('#pw').value });
+    if (error) return show(error.message, 'err');
+    fromCheckout ? go('checkout') : route();
+  };
+  $('#signup').onclick = async () => {
+    const { data, error } = await sb.auth.signUp({ email: $('#em').value.trim(), password: $('#pw').value });
+    if (error) return show(error.message, 'err');
+    if (data.session) return fromCheckout ? go('checkout') : route();
+    show('Account created. If you are asked to confirm your email, open the link we sent and then log in.', 'ok');
+  };
+}
+
+window.addEventListener('hashchange', route);
+$('#q').addEventListener('keydown', (e) => { if (e.key === 'Enter') { go('shop'); viewShop(true); } });
+$('#q').addEventListener('input', () => { clearTimeout(window._t); window._t = setTimeout(() => { if (location.hash === '' || location.hash.startsWith('#/shop')) viewShop(true); else go('shop'); }, 400); });
+init();
+</script>
+</body>
+</html>
