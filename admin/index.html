@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<title>B-Mart Admin</title>
+<style>
+  :root { --g:#1b6b3a; --bg:#f4f5f3; --line:#dfe2dc; --mut:#6b6b6b; --red:#b3261e; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:#1d1d1d; font-size:15px; }
+  header { background:#1d3b2a; color:#fff; padding: calc(10px + env(safe-area-inset-top,0px)) 12px 10px; display:flex; justify-content:space-between; align-items:center; gap:8px; position:sticky; top:0; z-index:5; }
+  header b { font-size:18px; }
+  nav { display:flex; gap:6px; padding:8px 10px; background:#fff; border-bottom:1px solid var(--line); overflow-x:auto; position:sticky; top:56px; z-index:4; }
+  nav button { background:#fff; color:var(--g); border:1px solid var(--g); white-space:nowrap; }
+  nav button.on { background:var(--g); color:#fff; }
+  main { padding:12px; max-width: 980px; margin: 0 auto; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:10px; padding:12px; margin-bottom:10px; }
+  button { background:var(--g); color:#fff; border:0; border-radius:8px; padding:9px 12px; font-size:14px; font-weight:600; cursor:pointer; }
+  button.ghost { background:#fff; color:var(--g); border:1px solid var(--g); }
+  button.danger { background:var(--red); }
+  button:disabled { background:#aaa; }
+  input, select, textarea { padding:8px; border:1px solid #c9cdc6; border-radius:8px; font-size:15px; background:#fff; max-width:100%; }
+  input[type=number] { width:110px; }
+  .field { display:flex; flex-direction:column; gap:4px; margin-bottom:8px; }
+  .field > span { font-size:13px; color:var(--mut); }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; justify-content:space-between; }
+  .meta { color:var(--mut); font-size:13px; }
+  .msg { padding:9px 10px; border-radius:8px; margin:8px 0; font-size:14px; }
+  .err { background:#fde8e6; color:var(--red); } .ok { background:#e6f4ea; color:#1b6b3a; } .warn { background:#fff6d6; color:#6b5200; }
+  table { width:100%; border-collapse:collapse; background:#fff; }
+  th, td { text-align:left; padding:7px 6px; border-bottom:1px solid var(--line); font-size:14px; vertical-align:middle; }
+  th { font-size:12px; color:var(--mut); font-weight:600; }
+  .tag { display:inline-block; padding:2px 8px; border-radius:99px; background:#eef3ee; color:var(--g); font-size:12px; }
+  .scroll { overflow-x:auto; }
+  .low { color:var(--red); font-weight:700; }
+  table.wide { min-width: 720px; }
+</style>
+</head>
+<body>
+<header><b>B-Mart Admin</b><button class="ghost" id="logout" style="display:none">Log out</button></header>
+<nav id="tabs" style="display:none">
+  <button data-t="orders" class="on">Orders</button>
+  <button data-t="products">Products & stock</button>
+  <button data-t="settings">Store settings</button>
+</nav>
+<main id="view"><p class="meta">Loading…</p></main>
+
+<script type="module">
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm';
+import { SB_URL, SB_KEY } from '../assets/config.js';
+import { $, esc, money, likeSafe, friendly } from '../assets/common.js';
+
+const sb = createClient(SB_URL, SB_KEY);
+let tab = 'orders';
+const msg = (t, k = 'ok') => `<div class="msg ${k}">${esc(t)}</div>`;
+const STATUSES = ['placed','confirmed','packed','out_for_delivery','delivered','cancelled'];
+
+async function isAdmin() {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) return false;
+  const { data, error } = await sb.from('admin_users').select('role').eq('user_id', session.user.id).maybeSingle();
+  return !error && !!data;
+}
+
+async function start() {
+  const { data: { session } } = await sb.auth.getSession();
+  if (session && await isAdmin()) return showApp();
+  if (session) { await sb.auth.signOut(); }
+  loginScreen();
+}
+
+function loginScreen(note = '') {
+  $('#logout').style.display = 'none'; $('#tabs').style.display = 'none';
+  $('#view').innerHTML = `<div class="card" style="max-width:380px;margin:20px auto">
+    <h2>Admin login</h2>${note}
+    <div class="field"><span>Email</span><input id="em" type="email" autocomplete="username"></div>
+    <div class="field"><span>Password</span><input id="pw" type="password" autocomplete="current-password"></div>
+    <button id="go" style="width:100%">Log in</button>
+    <div id="lm"></div></div>`;
+  $('#go').onclick = async () => {
+    const { error } = await sb.auth.signInWithPassword({ email: $('#em').value.trim(), password: $('#pw').value });
+    if (error) return $('#lm').innerHTML = msg(error.message, 'err');
+    if (!(await isAdmin())) { await sb.auth.signOut(); return loginScreen(msg('This account is not an admin account.', 'err')); }
+    showApp();
+  };
+}
+
+function showApp() {
+  $('#logout').style.display = ''; $('#tabs').style.display = '';
+  $('#logout').onclick = async () => { await sb.auth.signOut(); loginScreen(); };
+  document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { tab = b.dataset.t; mark(); render(); });
+  mark(); render();
+}
+function mark() { document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === tab)); }
+function render() { ({ orders: ordersTab, products: productsTab, settings: settingsTab })[tab](); }
+
+// ---------- ORDERS ----------
+async function ordersTab() {
+  $('#view').innerHTML = `<div class="row"><h2>Orders (latest 100)</h2><button class="ghost" id="rf">Refresh</button></div><div id="ol"><p class="meta">Loading…</p></div>`;
+  $('#rf').onclick = ordersTab;
+  const { data, error } = await sb.from('orders')
+    .select('id,order_no,status,payment_method,payment_status,customer_name,customer_phone,ship_line1,ship_landmark,ship_area,ship_city,ship_pincode,notes,upi_reference,subtotal,delivery_fee,total,cancel_reason,created_at,order_items(name,quantity,unit_price,line_total,product_code,unit)')
+    .order('created_at', { ascending: false }).limit(100);
+  if (error) return $('#ol').innerHTML = msg(friendly(error), 'err');
+  if (!data.length) return $('#ol').innerHTML = '<p class="meta">No orders yet.</p>';
+  $('#ol').innerHTML = data.map(o => `
+    <div class="card" data-id="${o.id}">
+      <div class="row"><b>#${o.order_no}</b><span class="meta">${new Date(o.created_at).toLocaleString('en-IN')}</span>
+        <span class="tag">${o.payment_method === 'cod' ? 'COD' : 'UPI'} · ${esc(o.payment_status)}</span></div>
+      <div><b>${esc(o.customer_name)}</b> · ${esc(o.customer_phone)}</div>
+      <div class="meta">${esc(o.ship_line1)}${o.ship_landmark ? ', ' + esc(o.ship_landmark) : ''}, ${esc(o.ship_area || '')} ${esc(o.ship_city || '')} ${esc(o.ship_pincode)}</div>
+      ${o.notes ? `<div class="meta">Note: ${esc(o.notes)}</div>` : ''}
+      ${o.upi_reference ? `<div><b>UPI ref:</b> ${esc(o.upi_reference)}</div>` : ''}
+      <table style="margin:8px 0"><tbody>${o.order_items.map(i => `<tr><td>${esc(i.name)} <span class="meta">${esc(i.product_code)}</span></td><td>${i.quantity} × ${money(i.unit_price)}</td><td style="text-align:right">${money(i.line_total)}</td></tr>`).join('')}
+        <tr><td colspan="2">Delivery</td><td style="text-align:right">${money(o.delivery_fee)}</td></tr>
+        <tr><td colspan="2"><b>Total</b></td><td style="text-align:right"><b>${money(o.total)}</b></td></tr></tbody></table>
+      <div class="row">
+        <label class="field"><span>Order status</span>
+          <select class="st">${STATUSES.map(s => `<option value="${s}" ${s === o.status ? 'selected' : ''}>${s.replace(/_/g, ' ')}</option>`).join('')}</select></label>
+        <label class="field"><span>Payment</span>
+          <select class="ps">${['pending','paid','refunded'].map(s => `<option ${s === o.payment_status ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
+        <button class="sv">Save</button>
+      </div><div class="res"></div></div>`).join('');
+  document.querySelectorAll('#ol .card').forEach(card => {
+    card.querySelector('.sv').onclick = async () => {
+      const status = card.querySelector('.st').value, payment_status = card.querySelector('.ps').value;
+      let cancel_reason = null;
+      if (status === 'cancelled') {
+        cancel_reason = prompt('Reason for cancelling this order?'); if (!cancel_reason) return;
+      }
+      const patch = { status, payment_status };
+      if (cancel_reason) patch.cancel_reason = cancel_reason;
+      const { error } = await sb.from('orders').update(patch).eq('id', card.dataset.id);
+      card.querySelector('.res').innerHTML = error ? msg(error.message, 'err') : msg('Saved. Stock is restored automatically when an order is cancelled.');
+    };
+  });
+}
+
+// ---------- PRODUCTS & STOCK ----------
+let prodQ = '';
+async function productsTab() {
+  $('#view').innerHTML = `
+    <div class="row"><h2>Products & stock</h2>
+      <div class="row"><input id="ps" type="search" placeholder="Search name or code" value="${esc(prodQ)}">
+      <label class="meta"><input type="checkbox" id="lowonly" style="width:auto"> Low / zero stock only</label>
+      <button class="ghost" id="addp">+ Add product</button></div></div>
+    <div id="addbox"></div><div id="pl"><p class="meta">Loading…</p></div>`;
+  $('#ps').onchange = (e) => { prodQ = e.target.value.trim(); load(); };
+  $('#ps').onkeydown = (e) => { if (e.key === 'Enter') { prodQ = e.target.value.trim(); load(); } };
+  $('#lowonly').onchange = () => load();
+  $('#addp').onclick = () => addProductForm();
+  let rows = [];
+  async function load() {
+    let q = sb.from('products').select('id,product_code,name,unit,mrp,selling_price,is_listed,in_stock,inventory(stock_qty)').order('name').limit(200);
+    if (prodQ) q = q.or(`name.ilike.%${likeSafe(prodQ)}%,product_code.eq.${likeSafe(prodQ)}`);
+    const { data, error } = await q;
+    if (error) return $('#pl').innerHTML = msg(friendly(error), 'err');
+    rows = data.filter(p => !$('#lowonly').checked || Number(p.inventory?.stock_qty ?? 0) <= 5);
+    $('#pl').innerHTML = `<p class="meta">${rows.length} shown (max 200 per search). Hidden products (not listed) are included.</p>
+      <div class="scroll"><table class="wide"><thead><tr><th>Name</th><th>Code</th><th>MRP</th><th>Selling price</th><th>Stock</th><th>Listed</th><th></th></tr></thead><tbody>
+      ${rows.map(p => `<tr data-id="${p.id}">
+        <td>${esc(p.name)}<div class="meta">${esc(p.unit || '')}</div></td>
+        <td class="meta">${esc(p.product_code)}</td>
+        <td><input type="number" step="0.01" min="0" class="mrp" value="${p.mrp}"></td>
+        <td><input type="number" step="0.01" min="0" class="sp" value="${p.selling_price}"></td>
+        <td><input type="number" step="0.001" class="sq" value="${p.inventory?.stock_qty ?? 0}" ${Number(p.inventory?.stock_qty ?? 0) <= 5 ? 'style="border-color:#b3261e"' : ''}></td>
+        <td><input type="checkbox" class="ls" ${p.is_listed ? 'checked' : ''}></td>
+        <td><button class="sv">Save</button><div class="res meta"></div></td></tr>`).join('')}
+      </tbody></table></div>`;
+    document.querySelectorAll('#pl tr[data-id]').forEach(tr => {
+      tr.querySelector('.sv').onclick = async () => {
+        const id = tr.dataset.id, res = tr.querySelector('.res');
+        const mrp = Number(tr.querySelector('.mrp').value), sp = Number(tr.querySelector('.sp').value);
+        const sq = Number(tr.querySelector('.sq').value), listed = tr.querySelector('.ls').checked;
+        if (sp < 0 || mrp < 0 || Number.isNaN(sp) || Number.isNaN(mrp)) { res.textContent = 'Prices must be 0 or more.'; return; }
+        if (sp > mrp && mrp > 0 && !confirm('Selling price is higher than MRP. Save anyway?')) return;
+        const { error: e1 } = await sb.from('products').update({ mrp, selling_price: sp, is_listed: listed }).eq('id', id);
+        const { error: e2 } = e1 ? { error: e1 } : await sb.from('inventory').update({ stock_qty: sq }).eq('product_id', id);
+        res.textContent = (e1 || e2) ? friendly(e1 || e2) : 'Saved';
+      };
+    });
+  }
+  load();
+}
+
+function addProductForm() {
+  $('#addbox').innerHTML = `<div class="card"><h3>New product</h3>
+    <div class="row"><div class="field"><span>Product code (unique)</span><input id="np_code"></div>
+    <div class="field"><span>Name</span><input id="np_name" style="min-width:260px"></div>
+    <div class="field"><span>Unit</span><input id="np_unit" value="PCS"></div>
+    <div class="field"><span>MRP</span><input id="np_mrp" type="number" step="0.01" min="0"></div>
+    <div class="field"><span>Selling price</span><input id="np_sp" type="number" step="0.01" min="0"></div>
+    <div class="field"><span>Stock</span><input id="np_sq" type="number" step="0.001" value="0"></div></div>
+    <label class="meta"><input type="checkbox" id="np_ls" style="width:auto"> Show to customers now</label><br>
+    <button id="np_save">Create product</button><div id="np_msg"></div></div>`;
+  $('#np_save').onclick = async () => {
+    const code = $('#np_code').value.trim(), name = $('#np_name').value.trim();
+    if (!code || !name) return $('#np_msg').innerHTML = msg('Code and name are required.', 'err');
+    const { data, error } = await sb.from('products').insert({ product_code: code, name, unit: $('#np_unit').value.trim() || null,
+      mrp: Number($('#np_mrp').value || 0), selling_price: Number($('#np_sp').value || 0), is_listed: $('#np_ls').checked }).select('id').single();
+    if (error) return $('#np_msg').innerHTML = msg(friendly(error), 'err');
+    const { error: e2 } = await sb.from('inventory').insert({ product_id: data.id, stock_qty: Number($('#np_sq').value || 0), stock_source: 'admin app' });
+    $('#np_msg').innerHTML = e2 ? msg(friendly(e2), 'err') : msg('Product created.');
+    if (!e2) productsTab();
+  };
+}
+
+// ---------- STORE SETTINGS ----------
+async function settingsTab() {
+  const { data: s, error } = await sb.from('store_settings').select('*').eq('id', 1).single();
+  if (error) return $('#view').innerHTML = msg(friendly(error), 'err');
+  $('#view').innerHTML = `<h2>Store settings</h2><div class="card" style="max-width:560px">
+    <label class="field"><span><input type="checkbox" id="so" ${s.store_open ? 'checked' : ''} style="width:auto"> Store open for orders</span></label>
+    <div class="field"><span>Shop name</span><input id="sn" value="${esc(s.shop_name || '')}"></div>
+    <div class="field"><span>Shop phone</span><input id="sph" value="${esc(s.shop_phone || '')}"></div>
+    <div class="field"><span>Shop address</span><input id="sa" value="${esc(s.shop_address || '')}"></div>
+    <div class="row"><div class="field"><span>Delivery fee</span><input id="df" type="number" step="0.01" min="0" value="${s.delivery_fee}"></div>
+    <div class="field"><span>Free delivery above</span><input id="fd" type="number" step="0.01" min="0" value="${s.free_delivery_above ?? ''}"></div>
+    <div class="field"><span>Minimum order</span><input id="mo" type="number" step="0.01" min="0" value="${s.min_order_amount}"></div></div>
+    <div class="field"><span>Serviceable pincodes (comma separated, empty = all)</span><input id="pc" value="${esc((s.serviceable_pincodes || []).join(', '))}"></div>
+    <div class="row"><div class="field"><span>UPI ID (empty = UPI off)</span><input id="ui" value="${esc(s.upi_id || '')}"></div>
+    <div class="field"><span>UPI payee name</span><input id="up" value="${esc(s.upi_payee_name || '')}"></div></div>
+    <button id="ss">Save settings</button><div id="sm"></div></div>`;
+  $('#ss').onclick = async () => {
+    const pins = $('#pc').value.split(',').map(x => x.trim()).filter(Boolean);
+    const patch = { store_open: $('#so').checked, shop_name: $('#sn').value.trim() || null, shop_phone: $('#sph').value.trim() || null,
+      shop_address: $('#sa').value.trim() || null, delivery_fee: Number($('#df').value || 0),
+      free_delivery_above: $('#fd').value === '' ? null : Number($('#fd').value), min_order_amount: Number($('#mo').value || 0),
+      serviceable_pincodes: pins.length ? pins : null, upi_id: $('#ui').value.trim() || null, upi_payee_name: $('#up').value.trim() || null };
+    const { error } = await sb.from('store_settings').update(patch).eq('id', 1);
+    $('#sm').innerHTML = error ? msg(friendly(error), 'err') : msg('Settings saved.');
+  };
+}
+
+start();
+</script>
+</body>
+</html>
